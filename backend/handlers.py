@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timezone
 
 from db import get_supabase_client
@@ -89,33 +88,27 @@ async def handle_update(update_dict: dict) -> None:
                     business_id=str(business_id),
                     session_id=session_id,
                     user_message_text=user_text,
+                    source_message_id=str(message_id),
                 )
 
                 log.info(
                     "orchestrator_result",
                     trace_id=str(message_id),
-                    tool_calls=orch_result["tool_calls"],
-                    reply_text=orch_result["reply_text"],
-                    stop_reason=orch_result["stop_reason"],
-                    usage=orch_result["usage"],
+                    reply_text_preview=orch_result.get("reply_text", "")[:200],
+                    tool_count=len(orch_result.get("tool_results", [])),
+                    turns=orch_result.get("turns", 0),
+                    stop_reason=orch_result.get("stop_reason"),
                 )
 
-                # Build dev-debug reply
-                debug_parts = []
-                if orch_result["tool_calls"]:
-                    debug_parts.append("Planned tool calls:")
-                    for tc in orch_result["tool_calls"]:
-                        input_str = json.dumps(tc["input"], ensure_ascii=False)[:200]
-                        debug_parts.append(f"- {tc['name']}({input_str})")
-                if orch_result["reply_text"]:
-                    debug_parts.append(f"\nReply text: {orch_result['reply_text']}")
-
-                debug_message = "\n".join(debug_parts) if debug_parts else "No tool calls or reply from orchestrator."
-                await telegram_client.send_message(chat_id, debug_message)
+                # Send Claude's reply text to the owner
+                reply_text = orch_result.get("reply_text", "")
+                if reply_text:
+                    await telegram_client.send_message(chat_id, reply_text)
+                else:
+                    await telegram_client.send_message(chat_id, "Done")
 
             except Exception as e:
                 log.error("orchestrator_error", error=str(e), trace_id=str(message_id) if message_id else None)
-                # Fall back to echo reply on orchestrator failure
                 await telegram_client.send_message(chat_id, f"Received: {text}")
         else:
             # Non-text messages (voice/image without caption) — echo
