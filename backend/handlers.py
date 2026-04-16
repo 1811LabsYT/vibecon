@@ -238,12 +238,6 @@ async def handle_update(update_dict: dict) -> None:
             except Exception as e:
                 log.warning("transcript_update_failed", error=str(e))
 
-            # Show the transcript so owner can verify what was heard
-            try:
-                await telegram_client.send_message(chat_id, f"Heard: {processed_text}")
-            except Exception as e:
-                log.warning("transcript_display_failed", error=str(e))
-
             user_text = processed_text
             log.info("voice_transcribed", text_preview=processed_text[:100])
 
