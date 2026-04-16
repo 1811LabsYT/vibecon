@@ -140,6 +140,20 @@ async def _send_cards(sb, chat_id, business_id, supabase_user_id, tool_results):
             log.warning("card_send_failed", tool=tool_name, error=str(e))
 
 
+async def _keep_typing(chat_id: int, stop_event: asyncio.Event):
+    """Refresh typing indicator every 4 seconds until stopped."""
+    while not stop_event.is_set():
+        try:
+            await telegram_client.send_typing(chat_id)
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=4)
+            break
+        except asyncio.TimeoutError:
+            continue
+
+
 async def handle_update(update_dict: dict) -> None:
     try:
         message = update_dict.get("message")
@@ -164,6 +178,12 @@ async def handle_update(update_dict: dict) -> None:
         if not user_id or not chat_id:
             log.warning("Missing user_id or chat_id in update")
             return
+
+        # Immediately show typing indicator
+        try:
+            await telegram_client.send_typing(chat_id)
+        except Exception:
+            pass
 
         text = message.get("text", "")
         caption = message.get("caption", "")
@@ -216,6 +236,12 @@ async def handle_update(update_dict: dict) -> None:
             file_id = voice["file_id"]
             duration = voice.get("duration", 0)
 
+            # Show "recording audio..." while downloading/transcribing
+            try:
+                await telegram_client.send_recording(chat_id)
+            except Exception:
+                pass
+
             # Download
             try:
                 file_bytes, _file_path = await media.download_telegram_file(file_id)
@@ -225,6 +251,12 @@ async def handle_update(update_dict: dict) -> None:
                 await telegram_client.send_message(chat_id, "Voice download fail hua — please phir se bhejein")
                 _store_outbound(sb, business_id, supabase_user_id, "Voice download fail hua — please phir se bhejein")
                 return
+
+            # Refresh recording indicator before ASR
+            try:
+                await telegram_client.send_recording(chat_id)
+            except Exception:
+                pass
 
             # Upload to storage (don't block on failure)
             try:
@@ -269,12 +301,25 @@ async def handle_update(update_dict: dict) -> None:
             user_text = processed_text
             log.info("voice_transcribed", text_preview=processed_text[:100])
 
+            # Switch to "typing..." before orchestrator
+            try:
+                await telegram_client.send_typing(chat_id)
+            except Exception:
+                pass
+
         # ---------- PHOTO ----------
         elif modality == "image" and photo:
             # Telegram sends array of sizes; pick the largest
             largest_photo = max(photo, key=lambda p: p.get("file_size", 0))
             file_id = largest_photo.get("file_id", "")
             ext = "jpg"
+
+            # Show "uploading photo..." during vision processing
+            try:
+                await telegram_client.send_uploading_photo(chat_id)
+            except Exception:
+                pass
+
             try:
                 file_bytes, file_path = await media.download_telegram_file(file_id)
                 log.info("photo_downloaded", size=len(file_bytes))
@@ -314,6 +359,12 @@ async def handle_update(update_dict: dict) -> None:
                 log.error("photo_processing_failed", error=str(e))
                 user_text = caption or "[Image received but could not be processed]"
 
+            # Switch to "typing..." before orchestrator
+            try:
+                await telegram_client.send_typing(chat_id)
+            except Exception:
+                pass
+
         # ---------- TEXT ----------
         else:
             user_text = text or caption or ""
@@ -322,12 +373,22 @@ async def handle_update(update_dict: dict) -> None:
         if user_text:
             try:
                 session_id = f"tg_{chat_id}"
-                orch_result = await orchestrator.run(
-                    business_id=str(business_id),
-                    session_id=session_id,
-                    user_message_text=user_text,
-                    source_message_id=str(message_id),
-                )
+                stop_typing = asyncio.Event()
+                typing_task = asyncio.create_task(_keep_typing(chat_id, stop_typing))
+                try:
+                    orch_result = await orchestrator.run(
+                        business_id=str(business_id),
+                        session_id=session_id,
+                        user_message_text=user_text,
+                        source_message_id=str(message_id),
+                    )
+                finally:
+                    stop_typing.set()
+                    typing_task.cancel()
+                    try:
+                        await typing_task
+                    except asyncio.CancelledError:
+                        pass
 
                 log.info("orchestrator_result",
                          trace_id=str(message_id),

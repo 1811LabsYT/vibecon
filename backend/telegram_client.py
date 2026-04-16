@@ -90,3 +90,18 @@ async def download_file(file_path: str) -> bytes:
         resp = await client.get(url)
     log.info("File downloaded", file_path=file_path, size=len(resp.content))
     return resp.content
+
+
+async def send_typing(chat_id: int) -> dict:
+    """Show 'typing...' indicator."""
+    return await _post("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+
+
+async def send_recording(chat_id: int) -> dict:
+    """Show 'recording audio...' indicator (for voice processing)."""
+    return await _post("sendChatAction", {"chat_id": chat_id, "action": "record_audio"})
+
+
+async def send_uploading_photo(chat_id: int) -> dict:
+    """Show 'uploading photo...' indicator (for image processing)."""
+    return await _post("sendChatAction", {"chat_id": chat_id, "action": "upload_photo"})
