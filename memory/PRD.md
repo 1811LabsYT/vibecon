@@ -4,66 +4,57 @@
 Build a Telegram Bot FastAPI Backend. Pure backend application (no React/frontend). Handles Telegram webhooks, connects to Supabase for data persistence, uses Anthropic's Claude as a multi-turn orchestrator, and processes media (voice/images) using Sarvam API and Google GenAI (Gemini).
 
 ## Tech Stack
-- Python 3.11, FastAPI, Supabase (direct python client), Anthropic Claude, Google GenAI (Gemini), Sarvam API, Telegram Bot API (webhook-based), Asyncio
+Python 3.11, FastAPI, Supabase (direct python client), Anthropic Claude, Google GenAI (Gemini), Sarvam API, Telegram Bot API (webhook-based), Asyncio
 
 ## Architecture
 ```
 /app/backend/
-├── server.py            # FastAPI app, webhook + health routes
-├── config.py            # Settings from env vars
-├── db.py                # Supabase client
-├── telegram_client.py   # Telegram Bot API wrapper
-├── handlers.py          # Message & Callback dispatch (voice/photo/text)
-├── logger.py            # Structured logging (structlog)
-├── orchestrator.py      # Claude multi-turn loop (8 turns max)
-├── context_assembler.py # Context builder for LLM (last 20 messages)
-├── cards.py             # Telegram Inline Keyboard UI definitions
-├── media.py             # Telegram file download + Supabase storage upload
-├── asr.py               # Voice transcription (Sarvam v2 → Gemini fallback)
-├── vision.py            # Image analysis via Gemini 2.5 Flash
-├── prompts/
-│   ├── orchestrator_prompt.md
-│   └── tool_schemas.json
-├── scripts/
-│   ├── set_webhook.py
-│   └── seed_dev_business.py
-└── tools/               # 11 tool implementations
-    ├── registry.py
-    ├── resolve_entity.py
-    ├── log_commitment.py
-    ├── log_transaction.py
-    ├── ask_clarification.py
-    ├── get_customer_card.py
-    ├── query_data.py
-    ├── update_entry.py
-    ├── enrich_recent_entry.py
-    ├── merge_entities.py
-    ├── draft_message.py
-    └── generate_image.py
+├── server.py, config.py, db.py, telegram_client.py
+├── handlers.py, orchestrator.py, context_assembler.py
+├── cards.py, media.py, asr.py, vision.py, logger.py
+├── prompts/ (orchestrator_prompt.md, tool_schemas.json)
+├── scripts/ (set_webhook.py, seed_dev_business.py)
+├── tools/ (11 tools: registry, resolve_entity, log_commitment, log_transaction,
+│          ask_clarification, get_customer_card, query_data, update_entry,
+│          enrich_recent_entry, merge_entities, draft_message, generate_image)
+└── tests/ (20 test files, 253 tests, conftest.py, helpers.py, pytest.ini)
 ```
 
 ## Implemented Features
-1. **FastAPI setup** — health check, webhook route, CORS, docs
-2. **Supabase connection** — schema verification, seeded dev business
-3. **Telegram webhook** — registered, secret validation, message/callback routing
-4. **Claude Orchestrator** — multi-turn loop (8 max), 11 tools, conversation memory (last 20 messages)
-5. **11 Core Tools** — resolve_entity, log_commitment, log_transaction, ask_clarification, get_customer_card, query_data, update_entry, enrich_recent_entry, merge_entities, draft_message, generate_image
-6. **Inline Keyboard Cards** — Confirmation/Edit/Cancel flows for commitments, transactions, drafts
-7. **Callback Handling** — Edit submenu, field selection, value picker, re-render
-8. **Voice Processing Pipeline** — Download from Telegram → Supabase upload + Sarvam ASR (saarika:v2.5, with language map) with Gemini fallback (gemini-2.5-flash) → transcript echo to user → orchestrator
-9. **Image Processing Pipeline** — Download from Telegram → Supabase upload + Gemini Vision (gemini-2.5-flash) analysis → structured description/OCR/extracted data to orchestrator
+1. FastAPI setup — health check, webhook route, CORS, docs
+2. Supabase connection — schema verification, seeded dev business
+3. Telegram webhook — registered, secret validation, message/callback routing
+4. Claude Orchestrator — multi-turn loop (8 max), 11 tools, conversation memory (last 20 messages)
+5. 11 Core Tools (all with bug fixes applied):
+   - resolve_entity: two-pass search (exact→alt_names→fuzzy), honorific stripping, Indic transliteration, race condition prevention, cross-role matching
+   - log_commitment: idempotency, IST timezone forcing, confirmation+event rows
+   - log_transaction: idempotency, amount validation, timezone fix
+   - ask_clarification: stale context TTL (30 min)
+   - get_customer_card: customer view query
+   - query_data: SQL safety (SELECT/WITH only, blocked keywords, business_id filter, forced LIMIT)
+   - update_entry: field whitelist per table
+   - enrich_recent_entry: percentage-based amount range (20%, min Rs50)
+   - merge_entities: tag dedup before merge
+   - draft_message: customer history in prompt
+   - generate_image: Gemini generate_content with IMAGE modality, configurable model
+6. Inline Keyboard Cards + Callback Handling
+7. Voice Processing Pipeline (Sarvam v2.5 → Gemini fallback, language auto-detection)
+8. Image Processing Pipeline (Gemini Vision analysis)
+9. Message dedup (TTLCache, 5 min window)
+10. Configurable Gemini model names (GEMINI_IMAGE_MODEL, GEMINI_VISION_MODEL, GEMINI_ASR_MODEL)
+11. Comprehensive test suite — 253 tests across 20 files
 
 ## API Endpoints
-- `GET /api/health`
-- `POST /api/webhook/telegram`
-- `GET /api/debug/context`
+- GET /api/health
+- POST /api/webhook/telegram
+- GET /api/debug/context
 
-## DB Schema (Supabase)
-- businesses, users, messages, entities, commitments, transactions, drafted_messages, confirmations, events
-
-## Known Limitations
-- `execute_raw_sql` RPC may not exist in Supabase (query_data returns error dict, Claude handles gracefully)
-- Enrichment RPCs may fail (wrapped in try/except, non-blocking)
+## Test Suite Summary
+- 253 tests total across 20 files
+- Priority 1 (Tool unit tests): resolve_entity, log_commitment, log_transaction, update_entry, cards
+- Priority 2 (More tools): ask_clarification, query_data, enrich_recent, merge_entities, draft_message, generate_image
+- Priority 3 (Integration): handlers, media_pipeline, orchestrator
+- Priority 4 (Scenarios): salon (25), tiffin (20), boutique (15), multilingual (20), staffing (15), edge_cases (20)
 
 ## Upcoming Tasks (P1)
 - Session-scoping history by chat_id for multi-user support
