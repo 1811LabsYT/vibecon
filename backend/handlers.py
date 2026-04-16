@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from db import get_supabase_client
 from logger import get_logger
@@ -6,6 +7,22 @@ import telegram_client
 import orchestrator
 
 log = get_logger("handlers")
+
+
+def _store_outbound(sb, business_id: str, supabase_user_id: str, text: str):
+    """Insert an outbound message into the messages table."""
+    try:
+        sb.table("messages").insert({
+            "business_id": str(business_id),
+            "user_id": str(supabase_user_id),
+            "channel": "telegram",
+            "modality": "text",
+            "direction": "outbound",
+            "raw_text": text,
+            "received_at": datetime.now(tz=ZoneInfo("Asia/Kolkata")).isoformat(),
+        }).execute()
+    except Exception as e:
+        log.warning("outbound_message_insert_failed", error=str(e))
 
 
 async def handle_update(update_dict: dict) -> None:
@@ -63,7 +80,7 @@ async def handle_update(update_dict: dict) -> None:
         business_id = user_record.get("business_id")
         supabase_user_id = user_record.get("id")
 
-        # Insert message record
+        # Insert inbound message record
         now_utc = datetime.now(timezone.utc).isoformat()
         msg_record = {
             "business_id": business_id,
@@ -100,20 +117,26 @@ async def handle_update(update_dict: dict) -> None:
                     stop_reason=orch_result.get("stop_reason"),
                 )
 
-                # Send Claude's reply text to the owner
+                # Send Claude's reply and store outbound
                 reply_text = orch_result.get("reply_text", "")
                 if reply_text:
                     await telegram_client.send_message(chat_id, reply_text)
+                    _store_outbound(sb, business_id, supabase_user_id, reply_text)
                 else:
                     await telegram_client.send_message(chat_id, "Done")
+                    _store_outbound(sb, business_id, supabase_user_id, "Done")
 
             except Exception as e:
                 log.error("orchestrator_error", error=str(e), trace_id=str(message_id) if message_id else None)
-                await telegram_client.send_message(chat_id, f"Received: {text}")
+                fallback_text = f"Received: {text or '[' + modality + ']'}"
+                await telegram_client.send_message(chat_id, fallback_text)
+                _store_outbound(sb, business_id, supabase_user_id, fallback_text)
         else:
             # Non-text messages (voice/image without caption) — echo
             modality_label = f"[{modality}]" if modality != "text" else ""
-            await telegram_client.send_message(chat_id, f"Received: {modality_label}")
+            echo = f"Received: {modality_label}"
+            await telegram_client.send_message(chat_id, echo)
+            _store_outbound(sb, business_id, supabase_user_id, echo)
 
     except Exception:
         log.exception("Error handling update")
