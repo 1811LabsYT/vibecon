@@ -114,9 +114,22 @@ async def _send_cards(sb, chat_id, business_id, supabase_user_id, tool_results):
                 await telegram_client.send_card(chat_id, text, kb)
                 _store_outbound(sb, business_id, supabase_user_id, text)
 
-            elif tool_name == "generate_image" and tool_result.get("signed_url"):
-                await telegram_client.send_photo(
-                    chat_id, tool_result["signed_url"], caption="Image ready 🎨")
+            elif tool_name == "generate_image":
+                if tool_result.get("signed_url"):
+                    draft_id = str(tool_result.get("drafted_message_id", ""))[:30]
+                    keyboard = [
+                        [{"text": "Download", "callback_data": f"dr:cp:{draft_id}"},
+                         {"text": "Discard", "callback_data": f"dr:dl:{draft_id}"}],
+                    ]
+                    await telegram_client.send_photo(
+                        chat_id,
+                        tool_result["signed_url"],
+                        caption=f"{tool_result.get('occasion', 'Image')} — ready for WhatsApp Status!",
+                        inline_keyboard=keyboard)
+                elif tool_result.get("error"):
+                    await telegram_client.send_message(
+                        chat_id,
+                        "Image banane mein issue aaya. Please thoda alag bolke try karein.")
 
         except Exception as e:
             log.warning("card_send_failed", tool=tool_name, error=str(e))
