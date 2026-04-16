@@ -1,0 +1,52 @@
+{
+  "summary": "Completed backend testing for ASR Bug Fix (Iteration 5). All 13 tests passed. Verified: 1) Sarvam model updated to 'saarika:v2.5', 2) Gemini model updated to 'gemini-2.5-flash' in both asr.py and vision.py, 3) Language map present with hi-en, hi, en, gu, kn, ta, te, mr, bn, 4) handlers.py fetches business language_pref from Supabase, 5) handlers.py sends transcript display ('Heard: {transcript}') to user before orchestrator processing.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_asr_bugfix_iteration5.py",
+    "/app/test_reports/pytest/pytest_results_iteration5.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "asr.py correctly uses 'saarika:v2.5' model (line 67) - deprecated 'saarika:v2' removed",
+    "asr.py correctly uses 'gemini-2.5-flash' model (line 95) - preview model removed",
+    "vision.py correctly uses 'gemini-2.5-flash' model (line 45) - preview model removed",
+    "asr.py has comprehensive language map: hi-en→hi-IN, hi→hi-IN, en→en-IN, gu→gu-IN, kn→kn-IN, ta→ta-IN, te→te-IN, mr→mr-IN, bn→bn-IN",
+    "handlers.py voice block (lines 210-215) fetches business language_pref from Supabase businesses table",
+    "handlers.py voice block (lines 242-245) sends 'Heard: {transcript}' message to user for verification",
+    "ASR has proper fallback chain: Sarvam → Gemini → empty result with detailed logging at each step"
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_asr_bugfix_iteration5.py"
+  ],
+  "success_rate": {
+    "backend": "100%",
+    "frontend": "N/A - Backend only project"
+  },
+  "seed_data_creation": "None - used fake telegram user IDs for webhook tests",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iteration 5 verified the ASR bug fix. Key changes: saarika:v2→saarika:v2.5, gemini-2.5-flash-preview-05-20→gemini-2.5-flash. Language hint now fetched from business config. Transcript echoed to user before orchestrator. All model names verified in code. For real voice transcription testing, actual Telegram voice messages with real file_ids are needed.",
+  "passed_tests": [
+    "GET /api/health returns 200 with {status: ok}",
+    "POST /api/webhook/telegram with text message returns 200 {ok: true}",
+    "POST /api/webhook/telegram with voice message returns 200 {ok: true}",
+    "POST /api/webhook/telegram with photo message returns 200 {ok: true}",
+    "asr.py imports correctly with transcribe, _sarvam_transcribe, _gemini_transcribe",
+    "asr.py uses model 'saarika:v2.5' not deprecated 'saarika:v2'",
+    "asr.py uses model 'gemini-2.5-flash' not preview model",
+    "vision.py uses model 'gemini-2.5-flash' not preview model",
+    "asr.py has language map (hi-en, hi, en, gu, kn, ta, te, mr, bn)",
+    "handlers.py voice block fetches business language_pref from Supabase",
+    "handlers.py voice block sends transcript display message to user",
+    "config.py has SARVAM_API_KEY field",
+    "config.py has GOOGLE_API_KEY field"
+  ]
+}

@@ -185,52 +185,67 @@ async def handle_update(update_dict: dict) -> None:
 
         # ---------- VOICE ----------
         if modality == "voice" and voice:
-            file_id = voice.get("file_id", "")
-            ext = "ogg"
+            file_id = voice["file_id"]
+            duration = voice.get("duration", 0)
+
+            # Download
             try:
-                file_bytes, file_path = await media.download_telegram_file(file_id)
-                log.info("voice_downloaded", size=len(file_bytes))
-
-                # Parallel: upload + transcribe
-                upload_coro = media.upload_to_storage(
-                    str(business_id), str(message_id), file_bytes, "voice", ext
-                )
-                transcribe_coro = asr.transcribe(file_bytes, language_hint="hi-IN")
-                (bucket, storage_path), asr_result = await asyncio.gather(
-                    upload_coro, transcribe_coro
-                )
-
-                # Update message row with media metadata
-                _update_media_meta(sb, message_id, bucket, storage_path, {
-                    "engine": asr_result.get("engine"),
-                    "confidence": asr_result.get("confidence"),
-                    "duration": voice.get("duration"),
-                })
-
-                transcript = asr_result.get("text", "")
-                if not transcript:
-                    await telegram_client.send_message(
-                        chat_id, "Voice note sun liya, lekin transcribe nahi ho paya"
-                    )
-                    _store_outbound(sb, business_id, supabase_user_id,
-                                    "Voice note sun liya, lekin transcribe nahi ho paya")
-                    return
-
-                # Update raw_text in message row with transcript
-                try:
-                    sb.table("messages").update({"raw_text": transcript}).eq("id", message_id).execute()
-                except Exception as e:
-                    log.warning("transcript_update_failed", error=str(e))
-
-                user_text = transcript
-                log.info("voice_transcribed", engine=asr_result.get("engine"), text_preview=transcript[:100])
-
+                file_bytes, _file_path = await media.download_telegram_file(file_id)
+                log.info("voice_downloaded", size=len(file_bytes), duration=duration)
             except Exception as e:
-                log.error("voice_processing_failed", error=str(e))
-                await telegram_client.send_message(chat_id, "Voice note process nahi ho paya, please text mein bhejein")
-                _store_outbound(sb, business_id, supabase_user_id,
-                                "Voice note process nahi ho paya, please text mein bhejein")
+                log.error("voice_download_failed", error=str(e), error_type=type(e).__name__)
+                await telegram_client.send_message(chat_id, "Voice download fail hua — please phir se bhejein")
+                _store_outbound(sb, business_id, supabase_user_id, "Voice download fail hua — please phir se bhejein")
                 return
+
+            # Upload to storage (don't block on failure)
+            try:
+                storage_bucket, storage_path = await media.upload_to_storage(
+                    str(business_id), str(message_id), file_bytes, "voice", "ogg")
+            except Exception as e:
+                log.error("voice_upload_failed", error=str(e))
+                storage_bucket, storage_path = None, None
+
+            # Transcribe — look up business language pref
+            try:
+                biz_resp = sb.table("businesses").select("language_pref").eq(
+                    "id", str(business_id)).single().execute()
+                lang_hint = biz_resp.data.get("language_pref", "hi-en") if biz_resp.data else "hi-en"
+            except Exception:
+                lang_hint = "hi-en"
+
+            asr_result = await asr.transcribe(file_bytes, lang_hint)
+            processed_text = asr_result.get("text", "")
+
+            # Update message row with media metadata
+            _update_media_meta(sb, message_id, storage_bucket, storage_path, {
+                "duration_s": duration,
+                "asr_confidence": asr_result.get("confidence", 0),
+                "detected_language": asr_result.get("detected_language"),
+            })
+
+            if not processed_text:
+                await telegram_client.send_message(
+                    chat_id,
+                    "Voice note samajh nahi aaya. Thoda clearly bolke phir bhejein, ya text mein likh dein.")
+                _store_outbound(sb, business_id, supabase_user_id,
+                                "Voice note samajh nahi aaya. Thoda clearly bolke phir bhejein, ya text mein likh dein.")
+                return
+
+            # Update raw_text in message row with transcript
+            try:
+                sb.table("messages").update({"raw_text": processed_text}).eq("id", message_id).execute()
+            except Exception as e:
+                log.warning("transcript_update_failed", error=str(e))
+
+            # Show the transcript so owner can verify what was heard
+            try:
+                await telegram_client.send_message(chat_id, f"Heard: {processed_text}")
+            except Exception as e:
+                log.warning("transcript_display_failed", error=str(e))
+
+            user_text = processed_text
+            log.info("voice_transcribed", text_preview=processed_text[:100])
 
         # ---------- PHOTO ----------
         elif modality == "image" and photo:
