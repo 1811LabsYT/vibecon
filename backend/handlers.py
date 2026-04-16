@@ -371,6 +371,23 @@ async def handle_update(update_dict: dict) -> None:
 
         # ---------- ORCHESTRATOR ----------
         if user_text:
+            # Send contextual placeholder
+            placeholder_msg_id = None
+            try:
+                if modality == "voice":
+                    placeholder = await telegram_client.send_message(chat_id, "...")
+                elif modality == "image":
+                    placeholder = await telegram_client.send_message(chat_id, "...")
+                else:
+                    placeholder = await telegram_client.send_message(chat_id, "...")
+
+                if isinstance(placeholder, dict) and "result" in placeholder:
+                    placeholder_msg_id = placeholder["result"]["message_id"]
+                elif isinstance(placeholder, dict) and "message_id" in placeholder:
+                    placeholder_msg_id = placeholder["message_id"]
+            except Exception as e:
+                log.warning("placeholder_send_failed", error=str(e))
+
             try:
                 session_id = f"tg_{chat_id}"
                 stop_typing = asyncio.Event()
@@ -399,10 +416,30 @@ async def handle_update(update_dict: dict) -> None:
 
                 reply_text = orch_result.get("reply_text", "")
                 if reply_text:
-                    await telegram_client.send_message(chat_id, reply_text)
+                    if placeholder_msg_id:
+                        try:
+                            await telegram_client.edit_message(chat_id, placeholder_msg_id, reply_text)
+                        except Exception:
+                            try:
+                                await telegram_client.delete_message(chat_id, placeholder_msg_id)
+                            except Exception:
+                                pass
+                            await telegram_client.send_message(chat_id, reply_text)
+                    else:
+                        await telegram_client.send_message(chat_id, reply_text)
                     _store_outbound(sb, business_id, supabase_user_id, reply_text)
                 else:
-                    await telegram_client.send_message(chat_id, "Done")
+                    if placeholder_msg_id:
+                        try:
+                            await telegram_client.edit_message(chat_id, placeholder_msg_id, "Done")
+                        except Exception:
+                            try:
+                                await telegram_client.delete_message(chat_id, placeholder_msg_id)
+                            except Exception:
+                                pass
+                            await telegram_client.send_message(chat_id, "Done")
+                    else:
+                        await telegram_client.send_message(chat_id, "Done")
                     _store_outbound(sb, business_id, supabase_user_id, "Done")
 
                 await _send_cards(sb, chat_id, business_id, supabase_user_id,
@@ -411,8 +448,18 @@ async def handle_update(update_dict: dict) -> None:
             except Exception as e:
                 log.error("orchestrator_error", error=str(e),
                           trace_id=str(message_id) if message_id else None)
-                fallback_text = f"Received: {text or '[' + modality + ']'}"
-                await telegram_client.send_message(chat_id, fallback_text)
+                fallback_text = f"Received: {user_text[:100]}" if user_text else "Message received"
+                if placeholder_msg_id:
+                    try:
+                        await telegram_client.edit_message(chat_id, placeholder_msg_id, fallback_text)
+                    except Exception:
+                        try:
+                            await telegram_client.delete_message(chat_id, placeholder_msg_id)
+                        except Exception:
+                            pass
+                        await telegram_client.send_message(chat_id, fallback_text)
+                else:
+                    await telegram_client.send_message(chat_id, fallback_text)
                 _store_outbound(sb, business_id, supabase_user_id, fallback_text)
         else:
             modality_label = f"[{modality}]" if modality != "text" else ""

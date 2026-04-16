@@ -105,3 +105,8 @@ async def send_recording(chat_id: int) -> dict:
 async def send_uploading_photo(chat_id: int) -> dict:
     """Show 'uploading photo...' indicator (for image processing)."""
     return await _post("sendChatAction", {"chat_id": chat_id, "action": "upload_photo"})
+
+
+async def delete_message(chat_id: int, message_id: int) -> dict:
+    """Delete a message."""
+    return await _post("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
