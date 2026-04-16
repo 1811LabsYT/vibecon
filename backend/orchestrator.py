@@ -54,9 +54,9 @@ async def run(business_id: str, session_id: str, user_message_text: str,
     messages = [{"role": "user", "content": user_message_text}]
     all_tool_results = []
 
-    for turn in range(5):  # Hard cap to prevent infinite loops
+    for turn in range(8):  # Hard cap to prevent infinite loops
         logger.info("orchestrator_turn", turn=turn, business_id=business_id,
-                     session_id=session_id)
+                     session_id=session_id, trace_id=str(source_message_id))
 
         response = await _call_claude(system_prompt, messages)
 
@@ -118,10 +118,10 @@ async def run(business_id: str, session_id: str, user_message_text: str,
         })
 
     # Loop limit reached
-    logger.warning("orchestrator_loop_limit", business_id=business_id)
+    logger.warning("orchestrator_loop_limit", business_id=business_id, trace_id=str(source_message_id))
     return {
         "reply_text": "(loop limit reached)",
         "tool_results": all_tool_results,
         "stop_reason": "max_turns",
-        "turns": 5,
+        "turns": 8,
     }
