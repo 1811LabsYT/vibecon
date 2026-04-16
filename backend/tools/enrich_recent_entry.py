@@ -18,13 +18,22 @@ async def enrich_recent_entry(
     """Attach an entity to a recent unknown-counterparty entry."""
     supabase = get_supabase_client()
 
+    # Percentage-based amount range
+    if amount_hint_paise:
+        margin = max(int(amount_hint_paise * 0.2), 5000)  # at least 50 rupees
+        amount_min = amount_hint_paise - margin
+        amount_max = amount_hint_paise + margin
+    else:
+        amount_min = None
+        amount_max = None
+
     try:
         if type == "transaction":
             result = supabase.rpc("attach_entity_to_recent_txn", {
                 "p_business_id": str(business_id),
                 "p_entity_id": entity_id,
-                "p_amount_min": (amount_hint_paise - 5000) if amount_hint_paise else None,
-                "p_amount_max": (amount_hint_paise + 5000) if amount_hint_paise else None,
+                "p_amount_min": amount_min,
+                "p_amount_max": amount_max,
                 "p_within_hours": within_hours,
             }).execute()
         else:

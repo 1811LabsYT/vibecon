@@ -16,6 +16,23 @@ async def merge_entities(
     """Consolidate two entities that are the same person."""
     supabase = get_supabase_client()
 
+    # Delete duplicate tags that would violate unique constraint
+    try:
+        supabase.rpc("execute_raw_sql", {
+            "query": f"""
+            DELETE FROM tags
+            WHERE target_table = 'entities'
+              AND target_id = '{loser_id}'
+              AND tag IN (
+                  SELECT tag FROM tags
+                  WHERE target_table = 'entities'
+                    AND target_id = '{winner_id}'
+              )
+            """
+        }).execute()
+    except Exception as e:
+        logger.warning("tag_dedup_before_merge_failed", error=str(e))
+
     try:
         supabase.rpc("merge_entities", {
             "p_loser_id": loser_id,

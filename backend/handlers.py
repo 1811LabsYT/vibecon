@@ -3,6 +3,8 @@ import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from cachetools import TTLCache
+
 from db import get_supabase_client
 from logger import get_logger
 import telegram_client
@@ -13,6 +15,9 @@ import asr
 import vision
 
 log = get_logger("handlers")
+
+# Module-level dedup cache
+_processed_messages = TTLCache(maxsize=10000, ttl=300)  # 5 min window
 
 
 def _store_outbound(sb, business_id: str, supabase_user_id: str, text: str):
@@ -141,6 +146,16 @@ async def handle_update(update_dict: dict) -> None:
         if not message:
             log.warning("Update has no message field", update_id=update_dict.get("update_id"))
             return
+
+        # Dedup check
+        tg_message_id = str(message.get("message_id", ""))
+        tg_chat_id = str(message.get("chat", {}).get("id", ""))
+        dedup_key = f"{tg_chat_id}:{tg_message_id}"
+
+        if dedup_key in _processed_messages:
+            log.info("duplicate_message_skipped", dedup_key=dedup_key)
+            return
+        _processed_messages[dedup_key] = True
 
         user_obj = message.get("from", {})
         user_id = user_obj.get("id")

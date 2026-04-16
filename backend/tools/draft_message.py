@@ -1,3 +1,5 @@
+import json
+
 from anthropic import AsyncAnthropic
 
 from tools.registry import register
@@ -55,12 +57,33 @@ async def draft_message(
     except Exception as e:
         logger.warning("draft_biz_fetch_failed", error=str(e))
 
+    # Fetch customer history for richer context
+    customer_context = ""
+    try:
+        card = supabase.table("v_customer_card").select("*").eq(
+            "entity_id", recipient_entity_id).single().execute()
+        if card.data:
+            c = card.data
+            days = c.get("days_since_last")
+            ltv = (c.get("lifetime_value_paise") or 0) // 100
+            visits = c.get("completed_count", 0)
+            last_svc = c.get("last_service_title") or "unknown"
+            customer_context = (
+                f"Customer history: {visits} visits, last {days} days ago, "
+                f"last service was {last_svc}, lifetime spend Rs{ltv}. "
+                f"Preferences: {json.dumps(c.get('attributes', {}))}"
+            )
+    except Exception:
+        pass
+
     # Generate message
     gen_prompt = (
         f"Write a short WhatsApp {purpose} message in {language} "
         f"from {biz_name} to {customer_name}. "
         f"Context: {context_hint or 'general follow-up'}. "
-        f"Keep it warm, under 3 sentences, start with a greeting."
+        f"{customer_context} "
+        f"Keep it warm, personal (reference their history if useful), "
+        f"under 3 sentences, start with a greeting, no emojis overload."
     )
 
     try:

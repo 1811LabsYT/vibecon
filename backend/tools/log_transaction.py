@@ -29,6 +29,25 @@ async def log_transaction(
     supabase = get_supabase_client()
     now_ist = datetime.now(tz=ZoneInfo("Asia/Kolkata")).isoformat()
 
+    # Idempotency check
+    try:
+        existing = supabase.table("transactions").select("id").eq(
+            "source_message_id", str(source_message_id)).eq(
+            "business_id", str(business_id)).execute()
+        if existing.data:
+            return {"id": existing.data[0]["id"], "status": "already_exists"}
+    except Exception:
+        pass
+
+    # Validate amount
+    if not amount_paise or amount_paise <= 0:
+        return {"error": "invalid_amount", "message": f"Amount must be positive. Got: {amount_paise}"}
+
+    # Timezone fix for occurred_at
+    if occurred_at and isinstance(occurred_at, str):
+        if "+" not in occurred_at and "Z" not in occurred_at:
+            occurred_at = occurred_at + "+05:30"
+
     row = {
         "business_id": str(business_id),
         "direction": direction,

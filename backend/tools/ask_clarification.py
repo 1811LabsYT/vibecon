@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from tools.registry import register
 from db import get_supabase_client
 from logger import get_logger
@@ -22,6 +24,19 @@ async def ask_clarification(
 
     # Stash pending context in session_state (table may not exist)
     if pending_context and supabase:
+        # Check for stale context (>30 min old)
+        try:
+            existing = supabase.table("session_state").select(
+                "pending_context, updated_at").eq(
+                "session_id", session_id).single().execute()
+            if existing.data and existing.data.get("pending_context") and existing.data.get("updated_at"):
+                updated = datetime.fromisoformat(existing.data["updated_at"].replace("Z", "+00:00"))
+                now = datetime.now(timezone.utc)
+                if (now - updated) > timedelta(minutes=30):
+                    logger.info("clearing_stale_context", session_id=session_id)
+        except Exception:
+            pass
+
         try:
             supabase.table("session_state").upsert({
                 "session_id": session_id,

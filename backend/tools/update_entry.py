@@ -6,6 +6,23 @@ logger = get_logger("tools.update_entry")
 
 ALLOWED_TABLES = {"commitments", "transactions", "entities"}
 
+ALLOWED_FIELDS = {
+    "commitments": {
+        "status", "title", "entity_id", "assignee_id",
+        "scheduled_at", "duration_minutes",
+        "quoted_amount_paise", "data", "cancelled_at", "completed_at",
+    },
+    "transactions": {
+        "direction", "amount_paise", "method", "entity_id",
+        "commitment_id", "category", "is_advance", "is_refund",
+        "data", "status", "voided_at", "void_reason",
+    },
+    "entities": {
+        "display_name", "normalized_name", "phone",
+        "alt_names", "attributes", "role", "is_active",
+    },
+}
+
 
 @register("update_entry")
 async def update_entry(
@@ -21,6 +38,12 @@ async def update_entry(
 
     if target_table not in ALLOWED_TABLES:
         return {"error": f"invalid target_table: {target_table}"}
+
+    # Field whitelist check
+    allowed = ALLOWED_FIELDS.get(target_table, set())
+    blocked = set(changes.keys()) - allowed
+    if blocked:
+        return {"error": "blocked_fields", "message": f"Cannot update: {blocked}", "allowed": list(allowed)}
 
     # Fetch before state
     try:

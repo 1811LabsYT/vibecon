@@ -17,6 +17,14 @@ HONORIFICS = re.compile(
 def _normalize(raw_name: str) -> str:
     name = raw_name.lower().strip()
     name = HONORIFICS.sub("", name)
+    try:
+        from indic_transliteration import sanscript
+        if any("\u0900" <= c <= "\u097F" for c in name):
+            name = sanscript.transliterate(name, sanscript.DEVANAGARI, sanscript.ITRANS)
+        elif any("\u0A80" <= c <= "\u0AFF" for c in name):
+            name = sanscript.transliterate(name, sanscript.GUJARATI, sanscript.ITRANS)
+    except Exception:
+        pass
     name = re.sub(r"\s+", " ", name).strip()
     return name
 
@@ -31,99 +39,93 @@ async def resolve_entity(
     distinguishing_hint: str = None,
     **_,
 ) -> dict:
-    """Find an existing entity or create a new one."""
     supabase = get_supabase_client()
     normalized = _normalize(raw_name)
 
-    logger.info("resolve_entity", raw_name=raw_name, normalized=normalized,
-                role_hint=role_hint, business_id=business_id)
+    logger.info("resolve_entity", raw_name=raw_name, normalized=normalized, role_hint=role_hint)
 
-    # 1. Exact match on normalized_name
+    # 1. Exact match across ALL roles (not filtered by role_hint)
     try:
-        exact = (
-            supabase.table("entities")
-            .select("*")
-            .eq("business_id", str(business_id))
-            .eq("role", role_hint)
-            .eq("is_active", True)
-            .eq("normalized_name", normalized)
-            .execute()
-        )
+        exact = supabase.table("entities").select("*").eq(
+            "business_id", str(business_id)).eq(
+            "is_active", True).eq(
+            "normalized_name", normalized).execute()
+
         if len(exact.data) == 1:
-            logger.info("resolve_entity_exact_match", entity_id=exact.data[0]["id"])
             return {"status": "match", "entity": exact.data[0], "confidence": 0.95}
         if len(exact.data) > 1:
-            return {"status": "multiple", "candidates": exact.data, "confidence": 0.7}
+            hinted = [e for e in exact.data if e["role"] == role_hint]
+            if len(hinted) == 1:
+                return {"status": "match", "entity": hinted[0], "confidence": 0.9}
+            return {"status": "multiple", "candidates": exact.data, "confidence": 0.6}
     except Exception as e:
-        logger.warning("exact_match_query_failed", error=str(e))
+        logger.warning("exact_match_failed", error=str(e))
 
-    # 2. Try alt_names contains
+    # 2. Fetch ALL active entities for alt_names and fuzzy matching
     try:
-        alt = (
-            supabase.table("entities")
-            .select("*")
-            .eq("business_id", str(business_id))
-            .eq("role", role_hint)
-            .eq("is_active", True)
-            .contains("alt_names", [raw_name])
-            .execute()
-        )
-        if alt.data:
-            logger.info("resolve_entity_alt_match", entity_id=alt.data[0]["id"])
-            return {"status": "match", "entity": alt.data[0], "confidence": 0.9}
+        all_ents = supabase.table("entities").select("*").eq(
+            "business_id", str(business_id)).eq(
+            "is_active", True).execute()
     except Exception as e:
-        logger.warning("alt_names_query_failed", error=str(e))
+        logger.warning("fetch_all_entities_failed", error=str(e))
+        all_ents = type("obj", (object,), {"data": []})()
 
-    # 3. Fuzzy match
-    try:
-        all_ents = (
-            supabase.table("entities")
-            .select("*")
-            .eq("business_id", str(business_id))
-            .eq("role", role_hint)
-            .eq("is_active", True)
-            .execute()
-        )
-        scored = []
-        for ent in all_ents.data:
-            ent_norm = ent.get("normalized_name") or ""
-            score = fuzz.ratio(ent_norm, normalized)
-            if score >= 80:
-                scored.append((ent, score))
+    # 3. Alt_names check (case-insensitive)
+    alt_matches = [
+        e for e in all_ents.data
+        if any(a.lower() == raw_name.lower() for a in (e.get("alt_names") or []))
+    ]
+    if len(alt_matches) == 1:
+        return {"status": "match", "entity": alt_matches[0], "confidence": 0.9}
+    if len(alt_matches) > 1:
+        return {"status": "multiple", "candidates": alt_matches, "confidence": 0.7}
 
-        scored.sort(key=lambda x: -x[1])
+    # 4. Fuzzy match across all roles
+    scored = []
+    for e in all_ents.data:
+        ent_normalized = e.get("normalized_name") or ""
+        score = fuzz.ratio(ent_normalized, normalized)
+        if score >= 75:
+            scored.append((e, score))
+    scored.sort(key=lambda x: -x[1])
 
+    # Prefer role_hint matches among fuzzy results
+    hinted_fuzzy = [(e, s) for e, s in scored if e["role"] == role_hint]
+    if len(hinted_fuzzy) == 1 and hinted_fuzzy[0][1] >= 85:
+        return {"status": "match", "entity": hinted_fuzzy[0][0],
+                "confidence": hinted_fuzzy[0][1] / 100}
+    if scored:
         if len(scored) == 1:
-            logger.info("resolve_entity_fuzzy_match", entity_id=scored[0][0]["id"], score=scored[0][1])
-            return {"status": "match", "entity": scored[0][0], "confidence": scored[0][1] / 100}
-        if len(scored) > 1:
-            return {"status": "multiple", "candidates": [s[0] for s in scored[:5]], "confidence": 0.6}
-    except Exception as e:
-        logger.warning("fuzzy_match_failed", error=str(e))
+            return {"status": "match", "entity": scored[0][0],
+                    "confidence": scored[0][1] / 100}
+        return {"status": "multiple", "candidates": [s[0] for s in scored[:5]], "confidence": 0.6}
 
-    # 4. No match — create new entity
+    # 5. No match — double-check before create (race condition prevention)
+    try:
+        recheck = supabase.table("entities").select("*").eq(
+            "business_id", str(business_id)).eq(
+            "normalized_name", normalized).eq(
+            "is_active", True).execute()
+        if recheck.data:
+            return {"status": "match", "entity": recheck.data[0], "confidence": 0.85}
+    except Exception:
+        pass
+
+    # Create new entity
     logger.info("resolve_entity_creating_new", raw_name=raw_name, normalized=normalized)
     try:
-        new = (
-            supabase.table("entities")
-            .insert({
-                "business_id": str(business_id),
-                "role": role_hint,
-                "display_name": raw_name.strip(),
-                "normalized_name": normalized,
-                "alt_names": [],
-                "attributes": {},
-                "stats": {},
-                "is_active": True,
-                "created_from_message_id": str(source_message_id),
-            })
-            .execute()
-        )
-        return {
-            "status": "none",
-            "create_new_id": new.data[0]["id"],
-            "entity": new.data[0],
-        }
+        new = supabase.table("entities").insert({
+            "business_id": str(business_id),
+            "role": role_hint,
+            "display_name": raw_name.strip(),
+            "normalized_name": normalized,
+            "alt_names": [raw_name.lower()] if raw_name.lower() != normalized else [],
+            "attributes": {},
+            "stats": {},
+            "is_active": True,
+            "created_from_message_id": str(source_message_id),
+        }).execute()
+        return {"status": "none", "create_new_id": new.data[0]["id"], "entity": new.data[0]}
     except Exception as e:
         logger.error("create_entity_failed", error=str(e))
         return {"error": f"Failed to create entity: {str(e)}"}

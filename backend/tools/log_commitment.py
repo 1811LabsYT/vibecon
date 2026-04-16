@@ -30,6 +30,25 @@ async def log_commitment(
     supabase = get_supabase_client()
     now_ist = datetime.now(tz=ZoneInfo("Asia/Kolkata")).isoformat()
 
+    # Idempotency: check if already processed this message
+    try:
+        existing = supabase.table("commitments").select("id").eq(
+            "source_message_id", str(source_message_id)).eq(
+            "business_id", str(business_id)).execute()
+        if existing.data:
+            return {"id": existing.data[0]["id"], "status": "already_exists",
+                    "needs_enrichment": False, "missing_fields": []}
+    except Exception:
+        pass
+
+    # Force IST on timestamps if no timezone
+    if scheduled_at and isinstance(scheduled_at, str):
+        if "+" not in scheduled_at and "Z" not in scheduled_at:
+            scheduled_at = scheduled_at + "+05:30"
+    if completed_at and isinstance(completed_at, str):
+        if "+" not in completed_at and "Z" not in completed_at:
+            completed_at = completed_at + "+05:30"
+
     row = {
         "business_id": str(business_id),
         "kind": kind,

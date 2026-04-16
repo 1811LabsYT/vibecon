@@ -199,17 +199,29 @@ async def assemble(business_id: str, session_id: str) -> dict:
         try:
             sess_resp = (
                 supabase.table("session_state")
-                .select("pending_context")
+                .select("pending_context, updated_at")
                 .eq("session_id", session_id)
                 .single()
                 .execute()
             )
             if sess_resp.data and sess_resp.data.get("pending_context"):
                 pc = sess_resp.data["pending_context"]
-                if isinstance(pc, dict):
-                    pending_context_str = json.dumps(pc, indent=2, ensure_ascii=False)
-                else:
-                    pending_context_str = str(pc)
+                updated_at = sess_resp.data.get("updated_at")
+                # Check if stale (>30 min)
+                if updated_at:
+                    try:
+                        from datetime import timezone as tz_utc
+                        updated = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                        age_seconds = (datetime.now(tz_utc.utc) - updated).total_seconds()
+                        if age_seconds > 1800:
+                            pc = None  # Stale, ignore
+                    except Exception:
+                        pass
+                if pc:
+                    if isinstance(pc, dict):
+                        pending_context_str = json.dumps(pc, indent=2, ensure_ascii=False)
+                    else:
+                        pending_context_str = str(pc)
         except Exception as e:
             logger.debug("No session_state found", session_id=session_id, error=str(e))
 

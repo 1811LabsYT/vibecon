@@ -1,4 +1,5 @@
 import json
+import re
 
 from anthropic import AsyncAnthropic
 
@@ -60,15 +61,33 @@ async def query_data(business_id: str, question: str, **_) -> dict:
         logger.error("query_data_sql_gen_failed", error=str(e))
         return {"error": f"SQL generation failed: {str(e)}"}
 
-    # Strip markdown fences if present
-    if sql.startswith("```"):
-        sql = sql.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    # Clean up
+    sql = sql.replace("```sql", "").replace("```", "").strip()
+
+    # CRITICAL SAFETY CHECKS
+    sql_upper = sql.upper()
+
+    # Must start with SELECT or WITH
+    if not (sql_upper.startswith("SELECT") or sql_upper.startswith("WITH")):
+        return {"error": "non_select_query", "sql": sql}
+
+    # Block dangerous keywords
+    BLOCKED = ["INSERT", "UPDATE", "DELETE", "DROP", "ALTER",
+               "TRUNCATE", "CREATE", "GRANT", "REVOKE", "COPY",
+               "EXECUTE", "DO $$"]
+    for word in BLOCKED:
+        if re.search(r"\b" + word + r"\b", sql_upper):
+            return {"error": "blocked_keyword", "keyword": word, "sql": sql}
+
+    # Force business_id filter
+    if str(business_id) not in sql:
+        return {"error": "missing_business_filter", "sql": sql}
+
+    # Force LIMIT
+    if "LIMIT" not in sql_upper:
+        sql = sql.rstrip(";") + " LIMIT 100"
 
     logger.info("query_data_sql", sql=sql, question=question)
-
-    # Safety: reject non-SELECT
-    if not sql.strip().upper().startswith("SELECT"):
-        return {"error": "Generated non-SELECT query", "sql": sql}
 
     # 2. Execute SQL via RPC
     rows = None
