@@ -63,6 +63,8 @@ async def handle_update(update_dict: dict) -> None:
         supabase_user_id = user_record.get("id")
 
         # Insert message record
+        # direction is text type, channel is enum (telegram|whatsapp|web),
+        # modality is enum (text|voice|image|document|system)
         now_utc = datetime.now(timezone.utc).isoformat()
         msg_record = {
             "business_id": business_id,
@@ -70,7 +72,7 @@ async def handle_update(update_dict: dict) -> None:
             "channel": "telegram",
             "modality": modality,
             "direction": "inbound",
-            "raw_text": text or "",
+            "raw_text": text if text else None,
             "received_at": now_utc,
         }
 
