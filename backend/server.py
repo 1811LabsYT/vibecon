@@ -4,7 +4,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from config import settings
 from logger import get_logger
-from handlers import handle_update
+from handlers import handle_update, handle_callback
 
 log = get_logger("main")
 
@@ -31,8 +31,11 @@ async def webhook_telegram(request: Request, background_tasks: BackgroundTasks):
     except Exception:
         return JSONResponse(status_code=400, content={"detail": "Invalid JSON"})
 
-    # Process in background
-    background_tasks.add_task(handle_update, update_dict)
+    # Route to callback or message handler
+    if "callback_query" in update_dict:
+        background_tasks.add_task(handle_callback, update_dict["callback_query"])
+    elif "message" in update_dict:
+        background_tasks.add_task(handle_update, update_dict)
 
     return {"ok": True}
 
