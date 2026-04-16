@@ -1,3 +1,5 @@
+import asyncio
+import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -6,6 +8,9 @@ from logger import get_logger
 import telegram_client
 import orchestrator
 import cards
+import media
+import asr
+import vision
 
 log = get_logger("handlers")
 
@@ -24,6 +29,24 @@ def _store_outbound(sb, business_id: str, supabase_user_id: str, text: str):
         }).execute()
     except Exception as e:
         log.warning("outbound_message_insert_failed", error=str(e))
+
+
+def _update_media_meta(sb, message_id, bucket, storage_path, extra_meta: dict):
+    """Update message row with storage info and media metadata."""
+    if not message_id:
+        return
+    update = {}
+    if bucket:
+        update["storage_bucket"] = bucket
+    if storage_path:
+        update["storage_path"] = storage_path
+    if extra_meta:
+        update["media_meta"] = extra_meta
+    if update:
+        try:
+            sb.table("messages").update(update).eq("id", message_id).execute()
+        except Exception as e:
+            log.warning("media_meta_update_failed", error=str(e))
 
 
 async def _send_cards(sb, chat_id, business_id, supabase_user_id, tool_results):
@@ -147,7 +170,7 @@ async def handle_update(update_dict: dict) -> None:
 
         # Insert inbound message
         now_utc = datetime.now(timezone.utc).isoformat()
-        insert_result = sb.table("messages").insert({
+        insert_payload = {
             "business_id": business_id,
             "user_id": supabase_user_id,
             "channel": "telegram",
@@ -155,11 +178,110 @@ async def handle_update(update_dict: dict) -> None:
             "direction": "inbound",
             "raw_text": text if text else None,
             "received_at": now_utc,
-        }).execute()
+        }
+        insert_result = sb.table("messages").insert(insert_payload).execute()
         message_id = insert_result.data[0]["id"] if insert_result.data else None
         log.info("Message inserted", message_id=message_id, modality=modality)
 
-        user_text = text or caption or ""
+        # ---------- VOICE ----------
+        if modality == "voice" and voice:
+            file_id = voice.get("file_id", "")
+            ext = "ogg"
+            try:
+                file_bytes, file_path = await media.download_telegram_file(file_id)
+                log.info("voice_downloaded", size=len(file_bytes))
+
+                # Parallel: upload + transcribe
+                upload_coro = media.upload_to_storage(
+                    str(business_id), str(message_id), file_bytes, "voice", ext
+                )
+                transcribe_coro = asr.transcribe(file_bytes, language_hint="hi-IN")
+                (bucket, storage_path), asr_result = await asyncio.gather(
+                    upload_coro, transcribe_coro
+                )
+
+                # Update message row with media metadata
+                _update_media_meta(sb, message_id, bucket, storage_path, {
+                    "engine": asr_result.get("engine"),
+                    "confidence": asr_result.get("confidence"),
+                    "duration": voice.get("duration"),
+                })
+
+                transcript = asr_result.get("text", "")
+                if not transcript:
+                    await telegram_client.send_message(
+                        chat_id, "Voice note sun liya, lekin transcribe nahi ho paya"
+                    )
+                    _store_outbound(sb, business_id, supabase_user_id,
+                                    "Voice note sun liya, lekin transcribe nahi ho paya")
+                    return
+
+                # Update raw_text in message row with transcript
+                try:
+                    sb.table("messages").update({"raw_text": transcript}).eq("id", message_id).execute()
+                except Exception as e:
+                    log.warning("transcript_update_failed", error=str(e))
+
+                user_text = transcript
+                log.info("voice_transcribed", engine=asr_result.get("engine"), text_preview=transcript[:100])
+
+            except Exception as e:
+                log.error("voice_processing_failed", error=str(e))
+                await telegram_client.send_message(chat_id, "Voice note process nahi ho paya, please text mein bhejein")
+                _store_outbound(sb, business_id, supabase_user_id,
+                                "Voice note process nahi ho paya, please text mein bhejein")
+                return
+
+        # ---------- PHOTO ----------
+        elif modality == "image" and photo:
+            # Telegram sends array of sizes; pick the largest
+            largest_photo = max(photo, key=lambda p: p.get("file_size", 0))
+            file_id = largest_photo.get("file_id", "")
+            ext = "jpg"
+            try:
+                file_bytes, file_path = await media.download_telegram_file(file_id)
+                log.info("photo_downloaded", size=len(file_bytes))
+
+                # Parallel: upload + vision analysis
+                upload_coro = media.upload_to_storage(
+                    str(business_id), str(message_id), file_bytes, "photo", ext
+                )
+                vision_coro = vision.extract_from_image(file_bytes)
+                (bucket, storage_path), vision_result = await asyncio.gather(
+                    upload_coro, vision_coro
+                )
+
+                _update_media_meta(sb, message_id, bucket, storage_path, {
+                    "vision_type": vision_result.get("type"),
+                })
+
+                # Build processed text for orchestrator
+                description = vision_result.get("description", "")
+                ocr_text = vision_result.get("ocr_text", "")
+                extracted = vision_result.get("extracted", {})
+                img_type = vision_result.get("type", "other")
+
+                parts = []
+                if caption:
+                    parts.append(f"User caption: {caption}")
+                parts.append(f"[Image: {img_type}] {description}")
+                if ocr_text:
+                    parts.append(f"OCR text: {ocr_text}")
+                if extracted:
+                    parts.append(f"Extracted data: {json.dumps(extracted, ensure_ascii=False)}")
+
+                user_text = "\n".join(parts)
+                log.info("photo_analyzed", img_type=img_type, text_preview=user_text[:200])
+
+            except Exception as e:
+                log.error("photo_processing_failed", error=str(e))
+                user_text = caption or "[Image received but could not be processed]"
+
+        # ---------- TEXT ----------
+        else:
+            user_text = text or caption or ""
+
+        # ---------- ORCHESTRATOR ----------
         if user_text:
             try:
                 session_id = f"tg_{chat_id}"
@@ -177,7 +299,6 @@ async def handle_update(update_dict: dict) -> None:
                          turns=orch_result.get("turns", 0),
                          stop_reason=orch_result.get("stop_reason"))
 
-                # Send Claude's reply text
                 reply_text = orch_result.get("reply_text", "")
                 if reply_text:
                     await telegram_client.send_message(chat_id, reply_text)
@@ -186,7 +307,6 @@ async def handle_update(update_dict: dict) -> None:
                     await telegram_client.send_message(chat_id, "Done")
                     _store_outbound(sb, business_id, supabase_user_id, "Done")
 
-                # Send confirmation cards for tool results
                 await _send_cards(sb, chat_id, business_id, supabase_user_id,
                                   orch_result.get("tool_results", []))
 
