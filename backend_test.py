@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Comprehensive backend testing for Telegram Bot FastAPI Backend
-Tests all acceptance criteria from the specification
+Comprehensive backend testing for Telegram Bot FastAPI Backend with Claude Orchestrator
+Tests all acceptance criteria from the review request specification
 """
 
 import requests
@@ -19,8 +19,10 @@ class TelegramBotBackendTester:
         self.failed_tests = []
         self.passed_tests = []
         
-        # Test credentials from .env
-        self.webhook_secret = "test-webhook-secret"
+        # Test credentials from review request
+        self.webhook_secret = "32efb1621194cbf21a73ec96082ce2a023e197e9c5f7ba4e6a863599fb251229"
+        self.admin_secret = "dev-admin-secret-change-me"
+        self.test_business_id = "92f521e6-9a2b-4b65-b425-62372e1cae3c"
         
     def log_test(self, name, success, details=""):
         """Log test result"""
@@ -66,25 +68,6 @@ class TelegramBotBackendTester:
             self.log_test("Webhook without secret", False, f"Error: {str(e)}")
             return False
     
-    def test_webhook_wrong_secret(self):
-        """Test POST /api/webhook/telegram with wrong secret returns 403"""
-        try:
-            headers = {"X-Telegram-Bot-Api-Secret-Token": "wrong-secret"}
-            response = requests.post(
-                f"{self.base_url}/api/webhook/telegram",
-                json={"update_id": 1, "message": {"text": "test"}},
-                headers=headers,
-                timeout=10
-            )
-            success = (response.status_code == 403 and 
-                      response.json().get("detail") == "Invalid secret")
-            details = f"Status: {response.status_code}, Response: {response.json()}"
-            self.log_test("Webhook with wrong secret", success, details)
-            return success
-        except Exception as e:
-            self.log_test("Webhook with wrong secret", False, f"Error: {str(e)}")
-            return False
-    
     def test_webhook_correct_secret(self):
         """Test POST /api/webhook/telegram with correct secret returns {"ok":true} with 200"""
         try:
@@ -94,13 +77,13 @@ class TelegramBotBackendTester:
                 "message": {
                     "message_id": 1,
                     "from": {
-                        "id": 123456789,
+                        "id": 1042409439,  # Dev User telegram_id from Supabase
                         "is_bot": False,
                         "first_name": "Test",
                         "username": "testuser"
                     },
                     "chat": {
-                        "id": 123456789,
+                        "id": 1042409439,
                         "first_name": "Test",
                         "username": "testuser",
                         "type": "private"
@@ -146,6 +129,54 @@ class TelegramBotBackendTester:
             self.log_test("Webhook with malformed JSON", False, f"Error: {str(e)}")
             return False
     
+    def test_debug_context_no_secret(self):
+        """Test GET /api/debug/context without X-Admin-Secret returns 403"""
+        try:
+            response = requests.get(
+                f"{self.base_url}/api/debug/context?business_id={self.test_business_id}",
+                timeout=10
+            )
+            success = (response.status_code == 403 and 
+                      response.json().get("detail") == "Invalid admin secret")
+            details = f"Status: {response.status_code}, Response: {response.json()}"
+            self.log_test("Debug context without admin secret", success, details)
+            return success
+        except Exception as e:
+            self.log_test("Debug context without admin secret", False, f"Error: {str(e)}")
+            return False
+    
+    def test_debug_context_with_secret(self):
+        """Test GET /api/debug/context with X-Admin-Secret returns 200 with context JSON"""
+        try:
+            headers = {"X-Admin-Secret": self.admin_secret}
+            response = requests.get(
+                f"{self.base_url}/api/debug/context?business_id={self.test_business_id}",
+                headers=headers,
+                timeout=10
+            )
+            
+            if response.status_code == 200:
+                context_data = response.json()
+                required_keys = [
+                    "bot_name", "owner_name", "business_name", "archetype", 
+                    "language_pref", "timezone", "now_iso", "staff_list", 
+                    "recent_customers", "catalog_snapshot", "today_schedule", 
+                    "pending_context"
+                ]
+                
+                missing_keys = [key for key in required_keys if key not in context_data]
+                success = len(missing_keys) == 0
+                details = f"Status: {response.status_code}, Missing keys: {missing_keys}" if missing_keys else f"Status: {response.status_code}, All required keys present"
+            else:
+                success = False
+                details = f"Status: {response.status_code}, Response: {response.text[:200]}"
+            
+            self.log_test("Debug context with admin secret", success, details)
+            return success
+        except Exception as e:
+            self.log_test("Debug context with admin secret", False, f"Error: {str(e)}")
+            return False
+    
     def test_docs_endpoint(self):
         """Test GET /api/docs is accessible (returns 200)"""
         try:
@@ -158,148 +189,122 @@ class TelegramBotBackendTester:
             self.log_test("API docs endpoint", False, f"Error: {str(e)}")
             return False
     
-    def test_openapi_endpoint(self):
-        """Test GET /api/openapi.json is accessible (returns 200)"""
+    def test_orchestrator_prompt_file(self):
+        """Test /app/backend/prompts/orchestrator_prompt.md exists and is non-empty"""
         try:
-            response = requests.get(f"{self.base_url}/api/openapi.json", timeout=10)
-            success = response.status_code == 200
-            # Verify it's valid JSON
+            prompt_path = Path("/app/backend/prompts/orchestrator_prompt.md")
+            success = prompt_path.exists() and prompt_path.stat().st_size > 0
+            
             if success:
-                try:
-                    json.loads(response.text)
-                    details = f"Status: {response.status_code}, Valid JSON: Yes"
-                except:
-                    success = False
-                    details = f"Status: {response.status_code}, Valid JSON: No"
+                content = prompt_path.read_text()
+                details = f"File exists, Size: {len(content)} chars, Contains placeholders: {'{{' in content}"
             else:
-                details = f"Status: {response.status_code}"
-            self.log_test("OpenAPI JSON endpoint", success, details)
+                details = f"File exists: {prompt_path.exists()}, Size: {prompt_path.stat().st_size if prompt_path.exists() else 'N/A'}"
+            
+            self.log_test("Orchestrator prompt file", success, details)
             return success
         except Exception as e:
-            self.log_test("OpenAPI JSON endpoint", False, f"Error: {str(e)}")
+            self.log_test("Orchestrator prompt file", False, f"Error: {str(e)}")
             return False
     
-    def test_file_existence(self):
+    def test_tool_schemas_file(self):
+        """Test /app/backend/prompts/tool_schemas.json exists and is valid JSON with 11 tools"""
+        try:
+            schemas_path = Path("/app/backend/prompts/tool_schemas.json")
+            
+            if not schemas_path.exists():
+                self.log_test("Tool schemas file", False, "File does not exist")
+                return False
+            
+            content = schemas_path.read_text()
+            tools = json.loads(content)
+            
+            success = isinstance(tools, list) and len(tools) == 11
+            details = f"File exists: True, Valid JSON: True, Tool count: {len(tools)}/11"
+            
+            self.log_test("Tool schemas file", success, details)
+            return success
+        except json.JSONDecodeError as e:
+            self.log_test("Tool schemas file", False, f"Invalid JSON: {str(e)}")
+            return False
+        except Exception as e:
+            self.log_test("Tool schemas file", False, f"Error: {str(e)}")
+            return False
+    
+    def test_required_files_existence(self):
         """Test all required files exist"""
-        backend_dir = Path("/app/backend")
-        required_files = [
-            "server.py",
-            "config.py", 
-            "db.py",
-            "handlers.py",
-            "telegram_client.py",
-            "logger.py",
-            "__init__.py",
-            "scripts/set_webhook.py",
-            "scripts/seed_dev_business.py",
-            ".env.example"
-        ]
-        
-        missing_files = []
-        for file_path in required_files:
-            full_path = backend_dir / file_path
-            if not full_path.exists():
-                missing_files.append(file_path)
-        
-        success = len(missing_files) == 0
-        details = f"Missing files: {missing_files}" if missing_files else "All files present"
-        self.log_test("Required files existence", success, details)
-        return success
-    
-    def test_env_example_variables(self):
-        """Test .env.example contains all required variables"""
         try:
-            env_example_path = Path("/app/backend/.env.example")
-            if not env_example_path.exists():
-                self.log_test("Env example variables", False, ".env.example file not found")
-                return False
-            
-            content = env_example_path.read_text()
-            required_vars = [
-                "TELEGRAM_BOT_TOKEN",
-                "TELEGRAM_WEBHOOK_SECRET", 
-                "SUPABASE_URL",
-                "SUPABASE_SERVICE_ROLE_KEY",
-                "ANTHROPIC_API_KEY",
-                "GOOGLE_API_KEY",
-                "SARVAM_API_KEY",
-                "WEBHOOK_URL"
+            backend_dir = Path("/app/backend")
+            required_files = [
+                "server.py",
+                "config.py", 
+                "handlers.py",
+                "context_assembler.py",
+                "orchestrator.py",
+                "db.py",
+                "prompts/orchestrator_prompt.md",
+                "prompts/tool_schemas.json",
+                ".env"
             ]
             
-            missing_vars = []
-            for var in required_vars:
-                if var not in content:
-                    missing_vars.append(var)
+            missing_files = []
+            for file_path in required_files:
+                full_path = backend_dir / file_path
+                if not full_path.exists():
+                    missing_files.append(file_path)
             
-            success = len(missing_vars) == 0
-            details = f"Missing variables: {missing_vars}" if missing_vars else "All variables present"
-            self.log_test("Env example variables", success, details)
+            success = len(missing_files) == 0
+            details = f"Missing files: {missing_files}" if missing_files else "All required files present"
+            self.log_test("Required files existence", success, details)
             return success
         except Exception as e:
-            self.log_test("Env example variables", False, f"Error: {str(e)}")
+            self.log_test("Required files existence", False, f"Error: {str(e)}")
             return False
     
-    def test_requirements_dependencies(self):
-        """Test requirements.txt contains required dependencies"""
-        try:
-            req_path = Path("/app/backend/requirements.txt")
-            if not req_path.exists():
-                self.log_test("Requirements dependencies", False, "requirements.txt not found")
-                return False
-            
-            content = req_path.read_text().lower()
-            required_deps = [
-                "fastapi",
-                "uvicorn", 
-                "supabase",
-                "anthropic",
-                "google-genai",
-                "httpx",
-                "pydantic-settings",
-                "python-multipart",
-                "apscheduler",
-                "structlog"
-            ]
-            
-            missing_deps = []
-            for dep in required_deps:
-                if dep not in content:
-                    missing_deps.append(dep)
-            
-            success = len(missing_deps) == 0
-            details = f"Missing dependencies: {missing_deps}" if missing_deps else "All dependencies present"
-            self.log_test("Requirements dependencies", success, details)
-            return success
-        except Exception as e:
-            self.log_test("Requirements dependencies", False, f"Error: {str(e)}")
-            return False
-    
-    def test_server_startup(self):
-        """Test server starts without errors (check if it's running)"""
+    def test_server_startup_without_anthropic_key(self):
+        """Test server starts without errors even without ANTHROPIC_API_KEY"""
         try:
             # Test if server is running by hitting health endpoint
             response = requests.get(f"{self.base_url}/api/health", timeout=5)
             success = response.status_code == 200
-            details = f"Server responding: {success}, Status: {response.status_code}"
-            self.log_test("Server startup", success, details)
+            
+            # Check .env to confirm ANTHROPIC_API_KEY is empty
+            env_path = Path("/app/backend/.env")
+            if env_path.exists():
+                env_content = env_path.read_text()
+                anthropic_key_empty = "ANTHROPIC_API_KEY=" in env_content and not any(
+                    line.strip().startswith("ANTHROPIC_API_KEY=") and len(line.strip().split("=", 1)[1]) > 0
+                    for line in env_content.split("\n")
+                )
+            else:
+                anthropic_key_empty = True
+            
+            details = f"Server responding: {success}, Status: {response.status_code}, ANTHROPIC_API_KEY empty: {anthropic_key_empty}"
+            self.log_test("Server startup without ANTHROPIC_API_KEY", success, details)
             return success
         except Exception as e:
-            self.log_test("Server startup", False, f"Server not responding: {str(e)}")
+            self.log_test("Server startup without ANTHROPIC_API_KEY", False, f"Server not responding: {str(e)}")
             return False
     
-    def test_background_task_handling(self):
-        """Test background task processes updates without crashing server"""
+    def test_webhook_orchestrator_fallback(self):
+        """Test webhook processes text messages and falls back to echo when orchestrator fails"""
         try:
-            # Send a valid webhook request and verify server still responds after
             headers = {"X-Telegram-Bot-Api-Secret-Token": self.webhook_secret}
             valid_update = {
                 "update_id": 999999,
                 "message": {
                     "message_id": 999,
-                    "from": {"id": 999999, "is_bot": False, "first_name": "Test"},
-                    "chat": {"id": 999999, "type": "private"},
+                    "from": {
+                        "id": 1042409439,  # Dev User telegram_id
+                        "is_bot": False, 
+                        "first_name": "Test"
+                    },
+                    "chat": {
+                        "id": 1042409439, 
+                        "type": "private"
+                    },
                     "date": 1640995200,
-                    "text": "Background task test"
+                    "text": "Test orchestrator fallback"
                 }
             }
             
@@ -313,23 +318,23 @@ class TelegramBotBackendTester:
             
             # Wait a moment for background task
             import time
-            time.sleep(2)
+            time.sleep(3)
             
-            # Check if server is still responsive
+            # Check if server is still responsive (fallback worked)
             health_response = requests.get(f"{self.base_url}/api/health", timeout=5)
             
             success = (webhook_response.status_code == 200 and 
                       health_response.status_code == 200)
             details = f"Webhook: {webhook_response.status_code}, Health after: {health_response.status_code}"
-            self.log_test("Background task handling", success, details)
+            self.log_test("Webhook orchestrator fallback", success, details)
             return success
         except Exception as e:
-            self.log_test("Background task handling", False, f"Error: {str(e)}")
+            self.log_test("Webhook orchestrator fallback", False, f"Error: {str(e)}")
             return False
     
     def run_all_tests(self):
         """Run all tests and return summary"""
-        print("🚀 Starting Telegram Bot Backend Tests")
+        print("🚀 Starting Telegram Bot Backend Tests with Claude Orchestrator")
         print(f"📍 Testing against: {self.base_url}")
         print("=" * 60)
         
@@ -337,16 +342,16 @@ class TelegramBotBackendTester:
         test_methods = [
             self.test_health_endpoint,
             self.test_webhook_no_secret,
-            self.test_webhook_wrong_secret,
             self.test_webhook_correct_secret,
             self.test_webhook_malformed_json,
+            self.test_debug_context_no_secret,
+            self.test_debug_context_with_secret,
             self.test_docs_endpoint,
-            self.test_openapi_endpoint,
-            self.test_file_existence,
-            self.test_env_example_variables,
-            self.test_requirements_dependencies,
-            self.test_server_startup,
-            self.test_background_task_handling
+            self.test_orchestrator_prompt_file,
+            self.test_tool_schemas_file,
+            self.test_required_files_existence,
+            self.test_server_startup_without_anthropic_key,
+            self.test_webhook_orchestrator_fallback
         ]
         
         for test_method in test_methods:

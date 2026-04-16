@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: str = ""
     SARVAM_API_KEY: str = ""
     WEBHOOK_URL: str = ""
+    APP_ADMIN_SECRET: str = ""
     MONGO_URL: str = ""
     DB_NAME: str = ""
     CORS_ORIGINS: str = "*"

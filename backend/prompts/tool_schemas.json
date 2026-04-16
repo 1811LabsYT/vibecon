@@ -1,0 +1,334 @@
+[
+  {
+    "name": "resolve_entity",
+    "description": "Find an existing customer, staff member, vendor, or lead by name, or signal that a new one should be created. ALWAYS call this before any log/update call that involves a named person. Returns one of three outcomes: 'match' (unambiguous), 'multiple' (disambiguation needed), or 'none' (new entity should be created). The backend handles creation; if the outcome is 'none', pass the returned create_new_id into subsequent log_* calls as entity_id or assignee_id.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "raw_name": {
+          "type": "string",
+          "description": "The name exactly as the owner said it, in any language or script. E.g., 'Priya', 'Priya Sharma', 'प्रिया', 'the curly hair lady'."
+        },
+        "role_hint": {
+          "type": "string",
+          "enum": ["customer", "staff", "vendor", "lead"],
+          "description": "What kind of entity is expected from context. Most names are customers; 'Meena ko advance' implies staff; vendor is rare unless the owner is talking about suppliers."
+        },
+        "distinguishing_hint": {
+          "type": "string",
+          "description": "Optional. A short phrase that helps disambiguate: 'color customer', 'delivery boy', 'the tailor near the market'. Pass if the owner gave one."
+        }
+      },
+      "required": ["raw_name", "role_hint"]
+    }
+  },
+
+  {
+    "name": "get_customer_card",
+    "description": "Fetch the memory card for a person: last visit date, lifetime value, pending balance, recent services, birthday. Call this AFTER resolving an existing customer and BEFORE creating the confirmation card, so the owner sees memory context (e.g., 'last visit 24 days ago, birthday in 9 days'). Do not call for staff or vendors.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "entity_id": {
+          "type": "string",
+          "description": "UUID of a customer entity."
+        }
+      },
+      "required": ["entity_id"]
+    }
+  },
+
+  {
+    "name": "log_commitment",
+    "description": "Create an appointment, order, reminder, follow-up, or task. Use 'done' status for past-tense completed actions ('ho gaya', 'done', 'aayi thi'). Use 'pending' or 'confirmed' for future events. Tier-2 fields (entity_id, assignee_id, quoted_amount_paise) may be null when the owner didn't specify them — the row will be flagged needs_enrichment. Tier-1 fields (kind, scheduled_at for future events) must not be null; ask_clarification instead.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["appointment", "order", "reminder", "follow_up", "task"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "pending", "confirmed", "in_progress", "done", "cancelled", "no_show", "overdue"],
+          "description": "Use 'done' for completed past actions. Use 'confirmed' for orders where advance has been paid. Default 'pending' for future-scheduled items."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short human-readable summary. E.g., 'Haircut + threading', 'Chocolate truffle cake 1kg', 'Call Sunita to remind'."
+        },
+        "entity_id": {
+          "type": "string",
+          "description": "UUID of the counterparty (customer for appointment/order). Null if not stated."
+        },
+        "assignee_id": {
+          "type": "string",
+          "description": "UUID of the staff member doing the work. Null if not stated — do not guess."
+        },
+        "scheduled_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 timestamp in IST. For past-tense 'done' actions, use the current time. For 'kal 4 baje', parse to absolute time. REQUIRED for future events; ask_clarification if a future event's time is missing."
+        },
+        "duration_minutes": {
+          "type": "integer",
+          "description": "Optional. Useful for appointments."
+        },
+        "quoted_amount_paise": {
+          "type": "integer",
+          "description": "The agreed-upon price in paise (₹1 = 100 paise). Null if the owner didn't state an amount. Required for orders; if missing on an order, ask_clarification."
+        },
+        "data": {
+          "type": "object",
+          "description": "Kind-specific fields as free-form JSON. Examples: appointment: {services:[{name,price_paise,staff_id}], was_walk_in:true}. order: {line_items:[{desc,qty,unit_price_paise}], delivery_slot, reference_images:[]}. reminder: {remind_text, channel:'owner_chat'}."
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "Optional UUID of a parent commitment, for child entries of a recurring series, a tailor's fitting under an order, or a physio session under a package."
+        }
+      },
+      "required": ["kind", "title"]
+    }
+  },
+
+  {
+    "name": "log_transaction",
+    "description": "Record money in or out. Amount and direction are Tier 1 — must be present. Everything else (method, entity_id, category, commitment_id) can be null; the row will be flagged needs_enrichment. If the payment pays for a specific order/appointment, pass commitment_id so balance tracking updates automatically (via DB trigger).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": ["in", "out"],
+          "description": "'in' for money received ('liye'), 'out' for money paid ('diya')."
+        },
+        "amount_paise": {
+          "type": "integer",
+          "description": "Amount in paise (₹1 = 100 paise). REQUIRED and non-zero. If the owner didn't state an amount, call ask_clarification instead."
+        },
+        "method": {
+          "type": "string",
+          "enum": ["cash", "upi", "card", "bank_transfer", "khata", "other"],
+          "description": "Null if the owner didn't say. Do NOT guess."
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the payment happened. Defaults to now() if not specified; only override for payments reported after the fact ('kal 500 diye the')."
+        },
+        "entity_id": {
+          "type": "string",
+          "description": "UUID of the counterparty. Null if unknown."
+        },
+        "commitment_id": {
+          "type": "string",
+          "description": "If this settles a specific order/appointment, pass its UUID. The DB trigger will update its balance_paise."
+        },
+        "category": {
+          "type": "string",
+          "description": "Freeform: 'service', 'stock', 'rent', 'salary', 'advance', 'commission', 'utilities', 'transport', 'other'. Null if unclear — do not guess."
+        },
+        "is_advance": {
+          "type": "boolean",
+          "description": "True if the owner explicitly said 'advance' or this is a pre-payment on a future service/order. Default false."
+        },
+        "is_refund": {
+          "type": "boolean",
+          "description": "True if this reverses an earlier payment. Default false."
+        },
+        "data": {
+          "type": "object",
+          "description": "Optional free-form JSON: {upi_ref, screenshot_storage_path, notes, discount_applied_paise, tip_paise}."
+        }
+      },
+      "required": ["direction", "amount_paise"]
+    }
+  },
+
+  {
+    "name": "update_entry",
+    "description": "Correct an existing commitment, transaction, or entity. Use when the owner says something like 'arre 700 nahi, 900 tha' or 'Priya ka phone 98765... hai'. The backend automatically writes an event row with the before/after diff.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "target_table": {
+          "type": "string",
+          "enum": ["commitments", "transactions", "entities"]
+        },
+        "target_id": {
+          "type": "string",
+          "description": "UUID of the row to update."
+        },
+        "changes": {
+          "type": "object",
+          "description": "Object with the fields to change and their new values. E.g., {amount_paise: 90000}. Do not include fields that aren't changing."
+        }
+      },
+      "required": ["target_table", "target_id", "changes"]
+    }
+  },
+
+  {
+    "name": "enrich_recent_entry",
+    "description": "Attach an entity to a recent unknown-counterparty entry. Use when the owner provides delayed context like 'wo 500 Priya ne diye the' or 'subah wala haircut Priya ka tha'. Finds the most recent matching entry within `within_hours` that has entity_id IS NULL and attaches the resolved entity.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["transaction", "commitment"]
+        },
+        "entity_id": {
+          "type": "string",
+          "description": "UUID of the entity (already resolved) to attach."
+        },
+        "amount_hint_paise": {
+          "type": "integer",
+          "description": "Optional. Filter transactions by rough amount. Useful when the owner references a specific amount to disambiguate among recent unknowns."
+        },
+        "kind_hint": {
+          "type": "string",
+          "enum": ["appointment", "order", "reminder", "follow_up", "task"],
+          "description": "Optional. Filter commitments by kind."
+        },
+        "within_hours": {
+          "type": "integer",
+          "default": 24,
+          "description": "How far back to search. Default 24 hours."
+        }
+      },
+      "required": ["type", "entity_id"]
+    }
+  },
+
+  {
+    "name": "query_data",
+    "description": "Answer a natural-language question about the business's data. Use for anything the owner asks about the past or current state: 'aaj kitna kamaya', 'kaun baaki hai', 'Priya ki history dikhao', 'Lakshmi ki commission kitni hui', 'is hafte kitne appointment hai'. The backend handles text-to-SQL and formats the result into both structured data and a natural-language sentence.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "The question in the owner's language, quoted verbatim or lightly normalized."
+        }
+      },
+      "required": ["question"]
+    }
+  },
+
+  {
+    "name": "draft_message",
+    "description": "Compose a message for the owner to copy and forward to a customer. The bot NEVER sends messages to customers directly. Use for: appointment reminders, dormant-customer revival, birthday nudges, order-ready notifications, replies to forwarded customer inquiries, collection reminders. Returns the drafted text; include it in your reply to the owner with copy/edit affordances.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "recipient_entity_id": {
+          "type": "string",
+          "description": "UUID of the customer the message is for."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": ["reminder", "revival", "birthday", "order_ready", "inquiry_reply", "collection", "custom"]
+        },
+        "language": {
+          "type": "string",
+          "description": "Language tag: 'hi-en', 'hi', 'en', 'kn', etc. Match the customer's likely comfort language (from their attributes) OR the owner's preference."
+        },
+        "context_hint": {
+          "type": "string",
+          "description": "A short phrase describing what the message should convey. E.g., 'last visit 60 days, regular color customer, offer 20% off'. For inquiry_reply, include what the customer asked."
+        },
+        "related_table": {
+          "type": "string",
+          "enum": ["commitments", "transactions"],
+          "description": "Optional. If this draft is tied to a specific order/appointment."
+        },
+        "related_id": {
+          "type": "string",
+          "description": "Optional. UUID of the related row."
+        }
+      },
+      "required": ["recipient_entity_id", "purpose", "language"]
+    }
+  },
+
+  {
+    "name": "merge_entities",
+    "description": "Consolidate two entities that the owner has confirmed are the same person. Repoints all commitments, transactions, drafted_messages, and tags from loser to winner, unions alt_names, tombstones the loser with merged_into_id. All-or-nothing: fully transactional in the DB.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "loser_id": {
+          "type": "string",
+          "description": "UUID of the entity to tombstone (the one whose name is being retired)."
+        },
+        "winner_id": {
+          "type": "string",
+          "description": "UUID of the entity to keep (the one whose name stays)."
+        }
+      },
+      "required": ["loser_id", "winner_id"]
+    }
+  },
+
+  {
+    "name": "generate_image",
+    "description": "Create a branded image for the owner to forward — festival greetings, offer posters, product cards, announcements. The bot does NOT send this to customers; it returns a signed URL the owner can download and share from her WhatsApp Status or group chats. Save as drafted_messages with purpose='custom' and the storage_path populated. Use when the owner explicitly requests an image ('Diwali ka image banao', 'offer poster banao', 'product card banao for this salwar').",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "occasion": {
+          "type": "string",
+          "description": "What the image is for. E.g., 'Happy Diwali', 'Eid Mubarak', 'Christmas', 'New Year', '20% off on facials', 'New arrival — red cotton salwar', 'Birthday wish for Priya'."
+        },
+        "format": {
+          "type": "string",
+          "enum": ["status_9x16", "square_1x1", "landscape_16x9"],
+          "description": "Aspect ratio for the output. Default status_9x16 (WhatsApp Status / Instagram Story). Use square for product cards, landscape for promotional banners."
+        },
+        "include_business_branding": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether to overlay the business name, phone, and optional logo on the image. Usually true for posters/offers, false for personal wishes."
+        },
+        "style_hint": {
+          "type": "string",
+          "description": "Optional aesthetic direction: 'festive warm colors', 'minimal modern', 'traditional', 'bold and vibrant'. Pass what the owner said or leave empty for archetype-appropriate default."
+        },
+        "attach_product_id": {
+          "type": "string",
+          "description": "Optional. For product cards (boutique archetype), pass the catalog_items.id so the existing product photo + name + price are used instead of AI-generating the base image."
+        },
+        "language": {
+          "type": "string",
+          "description": "Language for any overlay text ('hi', 'en', 'gu', 'kn', etc.). Defaults to business language_pref."
+        }
+      },
+      "required": ["occasion", "format"]
+    }
+  },
+
+  {
+    "name": "ask_clarification",
+    "description": "Ask ONE clarifying question to the owner when you can't proceed without more information. Use when a Tier-1 field is missing (amount, kind, direction, future scheduled_at), when an entity is ambiguous (multiple matches), when audio is garbled, or when intent is genuinely unclear. Never ask two questions in one call. Always provide tappable quick_options when the answer space is small and enumerable.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "The question in the owner's language. Short. One question only."
+        },
+        "quick_options": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Optional tappable answer chips. E.g., ['Cash', 'UPI', 'Khata'] or ['Priya Sharma (3 days ago)', 'Priya M (2 months ago)']. Use when the answer space is small and enumerable."
+        },
+        "pending_context": {
+          "type": "object",
+          "description": "State to resume with when the owner answers. Include the partial intent, resolved entities, and anything else you'd need to continue. The backend stashes this and replays it into your context on the next turn."
+        }
+      },
+      "required": ["question"]
+    }
+  }
+]

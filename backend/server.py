@@ -1,7 +1,6 @@
-from fastapi import FastAPI, APIRouter, Request, BackgroundTasks
+from fastapi import FastAPI, APIRouter, Request, BackgroundTasks, Header, Query
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
-import os
 
 from config import settings
 from logger import get_logger
@@ -36,6 +35,20 @@ async def webhook_telegram(request: Request, background_tasks: BackgroundTasks):
     background_tasks.add_task(handle_update, update_dict)
 
     return {"ok": True}
+
+
+@api_router.get("/debug/context")
+async def debug_context(
+    business_id: str = Query(...),
+    session_id: str = Query(default=""),
+    x_admin_secret: str = Header(alias="X-Admin-Secret", default=""),
+):
+    if not settings.APP_ADMIN_SECRET or x_admin_secret != settings.APP_ADMIN_SECRET:
+        return JSONResponse(status_code=403, content={"detail": "Invalid admin secret"})
+
+    import context_assembler
+    ctx = await context_assembler.assemble(business_id, session_id)
+    return ctx
 
 
 app.include_router(api_router)
