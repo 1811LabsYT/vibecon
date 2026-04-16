@@ -93,7 +93,7 @@ async def log_commitment(
             "source_message_id": str(source_message_id),
             "target_table": "commitments",
             "target_id": new_id,
-            "state": "pending",
+            "state": "auto_confirmed",
         }).execute()
     except Exception as e:
         logger.warning("confirmation_insert_failed", error=str(e))

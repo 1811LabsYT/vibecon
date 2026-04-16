@@ -98,3 +98,22 @@ def format_edit_submenu(target_type, target_id):
         [{"text": "⬅️ Back", "callback_data": f"cfm:{target_type}:bk:{tid}"}]
     )
     return "Kya change karna hai?", keyboard
+
+
+
+def format_clarification_card(question, quick_options=None):
+    """Format a clarification question with quick-option buttons."""
+    lines = [f"? {question}"]
+
+    keyboard = []
+    if quick_options:
+        row = []
+        for opt in quick_options:
+            row.append({"text": str(opt), "callback_data": f"clarify:{str(opt)[:50]}"})
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+        if row:
+            keyboard.append(row)
+
+    return "\n".join(lines), keyboard

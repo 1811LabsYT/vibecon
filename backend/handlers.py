@@ -55,51 +55,17 @@ def _update_media_meta(sb, message_id, bucket, storage_path, extra_meta: dict):
 
 
 async def _send_cards(sb, chat_id, business_id, supabase_user_id, tool_results):
-    """Send inline keyboard cards for tool results."""
+    """Send cards ONLY for clarifications, drafts, and images."""
     for tr in tool_results:
         tool_name = tr.get("tool")
         tool_result = tr.get("result", {})
 
         try:
-            if tool_name == "log_commitment" and tool_result.get("id"):
-                cmt_resp = sb.table("commitments").select("*").eq(
-                    "id", tool_result["id"]).single().execute()
-                if cmt_resp.data:
-                    entity = None
-                    if cmt_resp.data.get("entity_id"):
-                        try:
-                            ent_resp = sb.table("entities").select("*").eq(
-                                "id", cmt_resp.data["entity_id"]).single().execute()
-                            entity = ent_resp.data
-                        except Exception:
-                            pass
-                    assignee = None
-                    if cmt_resp.data.get("assignee_id"):
-                        try:
-                            asn_resp = sb.table("entities").select("*").eq(
-                                "id", cmt_resp.data["assignee_id"]).single().execute()
-                            assignee = asn_resp.data
-                        except Exception:
-                            pass
-                    text, kb = cards.format_commitment_card(cmt_resp.data, entity, assignee)
-                    await telegram_client.send_card(chat_id, text, kb)
-                    _store_outbound(sb, business_id, supabase_user_id, text)
-
-            elif tool_name == "log_transaction" and tool_result.get("id"):
-                txn_resp = sb.table("transactions").select("*").eq(
-                    "id", tool_result["id"]).single().execute()
-                if txn_resp.data:
-                    entity = None
-                    if txn_resp.data.get("entity_id"):
-                        try:
-                            ent_resp = sb.table("entities").select("*").eq(
-                                "id", txn_resp.data["entity_id"]).single().execute()
-                            entity = ent_resp.data
-                        except Exception:
-                            pass
-                    text, kb = cards.format_transaction_card(txn_resp.data, entity)
-                    await telegram_client.send_card(chat_id, text, kb)
-                    _store_outbound(sb, business_id, supabase_user_id, text)
+            if tool_name == "ask_clarification" and tool_result.get("question"):
+                text, kb = cards.format_clarification_card(
+                    tool_result["question"],
+                    tool_result.get("quick_options", []))
+                await telegram_client.send_card(chat_id, text, kb)
 
             elif tool_name == "draft_message" and tool_result.get("body"):
                 recipient_name = None
@@ -129,7 +95,7 @@ async def _send_cards(sb, chat_id, business_id, supabase_user_id, tool_results):
                     await telegram_client.send_photo(
                         chat_id,
                         tool_result["signed_url"],
-                        caption=f"{tool_result.get('occasion', 'Image')} — ready for WhatsApp Status!",
+                        caption=f"{tool_result.get('occasion', 'Image')}",
                         inline_keyboard=keyboard)
                 elif tool_result.get("error"):
                     await telegram_client.send_message(
