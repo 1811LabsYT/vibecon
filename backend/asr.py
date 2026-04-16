@@ -92,7 +92,7 @@ async def _gemini_transcribe(audio_bytes: bytes, language_hint: str) -> dict:
     b64_audio = base64.b64encode(audio_bytes).decode()
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=settings.GEMINI_ASR_MODEL,
         contents=[{
             "parts": [
                 {"text": "Transcribe this audio EXACTLY as spoken. "

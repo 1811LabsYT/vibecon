@@ -42,7 +42,7 @@ async def extract_from_image(image_bytes: bytes, business_context: str = "") -> 
 
     client = genai.Client(api_key=settings.GOOGLE_API_KEY)
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=settings.GEMINI_VISION_MODEL,
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
             prompt,

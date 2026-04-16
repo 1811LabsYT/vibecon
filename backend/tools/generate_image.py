@@ -66,7 +66,7 @@ async def generate_image(
         client = genai.Client(api_key=settings.GOOGLE_API_KEY)
 
         response = client.models.generate_content(
-            model="gemini-2.0-flash-exp",
+            model=settings.GEMINI_IMAGE_MODEL,
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_modalities=["IMAGE", "TEXT"],
