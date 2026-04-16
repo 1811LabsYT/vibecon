@@ -50,8 +50,8 @@ Build a Telegram Bot FastAPI Backend. Pure backend application (no React/fronten
 5. **11 Core Tools** — resolve_entity, log_commitment, log_transaction, ask_clarification, get_customer_card, query_data, update_entry, enrich_recent_entry, merge_entities, draft_message, generate_image
 6. **Inline Keyboard Cards** — Confirmation/Edit/Cancel flows for commitments, transactions, drafts
 7. **Callback Handling** — Edit submenu, field selection, value picker, re-render
-8. **Voice Processing Pipeline** — Download from Telegram → parallel(Supabase upload + Sarvam ASR with Gemini fallback) → transcript to orchestrator
-9. **Image Processing Pipeline** — Download from Telegram → parallel(Supabase upload + Gemini Vision analysis) → structured description/OCR/extracted data to orchestrator
+8. **Voice Processing Pipeline** — Download from Telegram → Supabase upload + Sarvam ASR (saarika:v2.5, with language map) with Gemini fallback (gemini-2.5-flash) → transcript echo to user → orchestrator
+9. **Image Processing Pipeline** — Download from Telegram → Supabase upload + Gemini Vision (gemini-2.5-flash) analysis → structured description/OCR/extracted data to orchestrator
 
 ## API Endpoints
 - `GET /api/health`
